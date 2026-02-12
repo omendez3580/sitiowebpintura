@@ -18,6 +18,10 @@ import {
   LogIn,
   LogOut,
   AlertTriangle,
+   Home,
+  Droplets,
+  Wrench,
+  Clock,
 } from "lucide-react";
 
 declare global {
@@ -360,31 +364,47 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
   const showAdminControls = Boolean(props.showAdminControls);
   const apiBases = useMemo(() => getApiBases(), []);
 
-  const [state, setState] = useState<SiteState>(() => {
+  // --------- BOOT (evita “flash” de header viejo) ----------
+  const initialRef = useRef<{ state: SiteState; ready: boolean } | null>(null);
+
+  if (!initialRef.current) {
+    let ready = false;
+    let st: SiteState = DEFAULT_STATE;
+
     if (typeof window !== "undefined" && window.__SITE_STATE__) {
-      return mergeSiteState(window.__SITE_STATE__);
+      st = mergeSiteState(window.__SITE_STATE__);
+      ready = true;
+    } else {
+      try {
+        const raw = localStorage.getItem(LS_KEY);
+        if (raw) {
+          const parsed = mergeSiteState(JSON.parse(raw));
+          const accent = localStorage.getItem(LS_ACCENT_KEY);
+          const lang = localStorage.getItem(LS_LANG_KEY) as Lang | null;
+
+          st = {
+            ...parsed,
+            accent: accent || parsed.accent,
+            lang: lang === "es" || lang === "en" ? lang : parsed.lang,
+          };
+          ready = true;
+        }
+      } catch {}
     }
 
-    try {
-      const raw = localStorage.getItem(LS_KEY);
-      if (raw) {
-        const parsed = mergeSiteState(JSON.parse(raw));
-        const accent = localStorage.getItem(LS_ACCENT_KEY);
-        const lang = localStorage.getItem(LS_LANG_KEY) as Lang | null;
+    initialRef.current = { state: st, ready };
+  }
 
-        return {
-          ...parsed,
-          accent: accent || parsed.accent,
-          lang: lang === "es" || lang === "en" ? lang : parsed.lang,
-        };
-      }
-    } catch {}
+  const hadInitial = initialRef.current.ready;
 
-    return DEFAULT_STATE;
-  });
+  const [state, setState] = useState<SiteState>(initialRef.current.state);
+  const [siteReady, setSiteReady] = useState<boolean>(initialRef.current.ready);
 
+  // ✅ FALTABAN ESTOS (te daban los errores)
   const [panelOpen, setPanelOpen] = useState(false);
+const [booting, setBooting] = useState<boolean>(() => !initialRef.current?.ready);
 
+  // Admin hash (solo si showAdminControls)
   useEffect(() => {
     if (!showAdminControls) return;
     const onHash = () => {
@@ -395,10 +415,14 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
     return () => window.removeEventListener("hashchange", onHash);
   }, [showAdminControls]);
 
+  // Cargar site.php (si falla, igual desbloqueamos UI)
   useEffect(() => {
     let cancelled = false;
 
     const load = async () => {
+      // Solo mostramos overlay si NO traíamos estado inicial (navegador “nuevo”)
+      if (!hadInitial) setBooting(true);
+
       const hit = await apiJsonFirstOk(apiBases, "site.php", {
         method: "GET",
         cache: "no-store",
@@ -406,27 +430,34 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
         headers: { "X-Requested-With": "XMLHttpRequest" },
       });
 
-      if (!hit.ok) return;
+      if (cancelled) return;
 
-      const raw = hit.data;
-      const candidate = raw?.data && typeof raw.data === "object" ? raw.data : raw;
+      if (hit.ok) {
+        const raw = hit.data;
+        const candidate = raw?.data && typeof raw.data === "object" ? raw.data : raw;
 
-      if (candidate && candidate.content && candidate.content.businessName) {
-        const normalized = mergeSiteState(candidate);
-        if (cancelled) return;
-        setState(normalized);
-        try {
-          localStorage.setItem(LS_KEY, JSON.stringify(normalized));
-        } catch {}
+        if (candidate && candidate.content && candidate.content.businessName) {
+          const normalized = mergeSiteState(candidate);
+          setState(normalized);
+
+          try {
+            localStorage.setItem(LS_KEY, JSON.stringify(normalized));
+          } catch {}
+        }
       }
+
+      // ✅ IMPORTANTE: aunque falle, ya dejamos usar la UI (no se congela)
+      setSiteReady(true);
+      setBooting(false);
     };
 
     void load();
     return () => {
       cancelled = true;
     };
-  }, [apiBases]);
+  }, [apiBases, hadInitial]);
 
+  // Favicon
   useEffect(() => {
     const href = state.content.faviconUrl || "/favicon.ico";
     let link = document.querySelector("link[rel*='icon']") as HTMLLinkElement | null;
@@ -438,6 +469,7 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
     link.href = href;
   }, [state.content.faviconUrl]);
 
+  // Accent CSS var
   useLayoutEffect(() => {
     document.documentElement.style.setProperty("--accent", state.accent);
   }, [state.accent]);
@@ -453,6 +485,15 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
       localStorage.setItem(LS_LANG_KEY, state.lang);
     } catch {}
   }, [state.lang]);
+
+  // Lightbox
+  const [galleryOpenId, setGalleryOpenId] = useState<string | null>(null);
+
+  const galleryOpenIndex = useMemo(() => {
+    if (!galleryOpenId) return null;
+    const i = state.gallery.findIndex((x) => x.id === galleryOpenId);
+    return i >= 0 ? i : null;
+  }, [galleryOpenId, state.gallery]);
 
   const lang = state.lang;
 
@@ -497,6 +538,7 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-50">
       <Header
+        ready={siteReady}
         businessName={state.content.businessName}
         logoUrl={state.content.logoUrl}
         lang={lang}
@@ -507,7 +549,9 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
         onScrollHero={() => scrollTo(heroRef)}
       />
 
-      <main>
+      {/* ✅ Overlay arriba de todo (NO lo metas dentro de grids) */}
+
+           <main className={booting ? "opacity-0 pointer-events-none" : "opacity-100 transition-opacity duration-300"}>
         <section ref={heroRef} className="relative">
           <SpotlightSlider
             slides={state.slides}
@@ -537,7 +581,10 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
 
             <div className="rounded-3xl border border-zinc-800 bg-zinc-900/40 p-6 shadow-2xl">
               <div className="flex items-center gap-3">
-                <div className="h-11 w-11 rounded-2xl" style={{ background: "var(--accent)" }} />
+                <div className="grid h-11 w-11 place-items-center rounded-2xl" style={{ background: "var(--accent)" }}>
+                  <Clock size={18} className="text-zinc-950" />
+                </div>
+
                 <div>
                   <div className="text-sm text-zinc-300">{lang === "es" ? "Respuesta rápida" : "Fast response"}</div>
                   <div className="text-lg font-medium">{lang === "es" ? "Cotización en minutos" : "Quote in minutes"}</div>
@@ -568,9 +615,17 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
           </div>
 
           <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {state.content.services.map((sv) => (
-              <ServiceCard key={sv.id} title={t.pick(sv.title)} desc={t.pick(sv.desc)} />
-            ))}
+            {state.content.services.map((sv) => {
+              const title = t.pick(sv.title);
+              return (
+                <ServiceCard
+                  key={sv.id}
+                  title={title}
+                  desc={t.pick(sv.desc)}
+                  icon={<ServiceIcon id={sv.id} title={title} />}
+                />
+              );
+            })}
           </div>
         </section>
 
@@ -590,16 +645,29 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
           </div>
 
           <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {state.gallery.map((img) => (
-              <div key={img.id} className="group relative overflow-hidden rounded-3xl border border-zinc-800 bg-zinc-900/30">
-                <img src={img.src} alt={img.alt ?? ""} className="h-56 w-full object-cover transition duration-500 group-hover:scale-[1.03]" loading="lazy" />
-                <div
-                  className="pointer-events-none absolute inset-0 opacity-0 transition duration-500 group-hover:opacity-100"
-                  style={{
-                    background: "radial-gradient(600px circle at 50% 20%, rgba(255,255,255,0.12), transparent 55%)",
-                  }}
-                />
-              </div>
+            {state.gallery.map((img, i) => (
+              <button
+                key={img.id}
+                type="button"
+                onClick={() => setGalleryOpenId(img.id)}
+                className="group relative overflow-hidden rounded-3xl border border-zinc-800 bg-zinc-900/30 text-left"
+                aria-label={`Open photo ${i + 1}`}
+              >
+                <div className="relative aspect-[4/3] w-full bg-black/40">
+                  <img
+                    src={img.src}
+                    alt={img.alt ?? ""}
+                    className="absolute inset-0 h-full w-full object-contain object-center transition duration-500 group-hover:scale-[1.03]"
+                    loading="lazy"
+                  />
+                  <div
+                    className="pointer-events-none absolute inset-0 opacity-0 transition duration-500 group-hover:opacity-100"
+                    style={{
+                      background: "radial-gradient(600px circle at 50% 20%, rgba(255,255,255,0.12), transparent 55%)",
+                    }}
+                  />
+                </div>
+              </button>
             ))}
           </div>
         </section>
@@ -682,6 +750,32 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
 
       <Footer businessName={state.content.businessName} lang={lang} content={state.content} />
 
+      <GalleryLightbox
+        items={state.gallery}
+        index={galleryOpenIndex}
+        onClose={() => setGalleryOpenId(null)}
+        onPrev={() =>
+          setGalleryOpenId((prevId) => {
+            if (!prevId) return prevId;
+            const i = state.gallery.findIndex((x) => x.id === prevId);
+            if (i < 0) return null;
+            const n = state.gallery.length || 1;
+            const next = (i - 1 + n) % n;
+            return state.gallery[next]?.id ?? null;
+          })
+        }
+        onNext={() =>
+          setGalleryOpenId((prevId) => {
+            if (!prevId) return prevId;
+            const i = state.gallery.findIndex((x) => x.id === prevId);
+            if (i < 0) return null;
+            const n = state.gallery.length || 1;
+            const next = (i + 1) % n;
+            return state.gallery[next]?.id ?? null;
+          })
+        }
+      />
+
       {showAdminControls && (
         <AdminPanel
           open={panelOpen}
@@ -696,9 +790,11 @@ export default function PinturaProSite(props: { showAdminControls?: boolean } = 
   );
 }
 
+
 /* ----------------------------- Header ----------------------------- */
 
 function Header(props: {
+  ready: boolean;
   businessName: string;
   logoUrl: string;
   lang: Lang;
@@ -708,33 +804,60 @@ function Header(props: {
   onScrollGallery: () => void;
   onScrollHero: () => void;
 }) {
-  const { businessName, lang } = props;
+ const { businessName, lang, ready } = props;
+
+if (!props.ready) {
+  return (
+    <div className="sticky top-0 z-40 border-b border-zinc-900 bg-zinc-950/75 backdrop-blur">
+      <div className="mx-auto max-w-6xl px-4 py-3" style={{ height: 60 }} />
+    </div>
+  );
+}
 
   return (
     <div className="sticky top-0 z-40 border-b border-zinc-900 bg-zinc-950/75 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
         <button onClick={props.onScrollHero} className="flex items-center gap-2 rounded-2xl px-2 py-1 hover:bg-zinc-900/60">
           <div className="grid h-9 w-9 place-items-center overflow-hidden rounded-2xl" style={{ background: "var(--accent)" }}>
-            {props.logoUrl ? (
-              <img src={props.logoUrl} alt={props.businessName} className="h-full w-full object-cover" />
+            {ready ? (
+              props.logoUrl ? (
+                <img src={props.logoUrl} alt={props.businessName} className="h-full w-full object-cover" />
+              ) : (
+                <Brush size={18} className="text-zinc-950" />
+              )
             ) : (
-              <Brush size={18} className="text-zinc-950" />
+              <div className="h-full w-full animate-pulse bg-white/20" />
             )}
           </div>
-          <div>
-            <div className="text-sm font-semibold leading-4">{businessName}</div>
-            <div className="text-xs text-zinc-400">{lang === "es" ? "Pintura y acabados" : "Painting & finishes"}</div>
+
+          <div className="min-w-0">
+            {ready ? (
+              <>
+                <div className="text-sm font-semibold leading-4 truncate">{businessName}</div>
+                <div className="text-xs text-zinc-400">{lang === "es" ? "Pintura y acabados" : "Painting & finishes"}</div>
+              </>
+            ) : (
+              <>
+                <div className="h-3 w-32 rounded bg-white/10 animate-pulse" />
+                <div className="mt-2 h-2 w-24 rounded bg-white/10 animate-pulse" />
+              </>
+            )}
           </div>
         </button>
 
         <div className="flex items-center gap-2">
-          <button onClick={props.onScrollGallery} className="hidden rounded-2xl border border-zinc-800 bg-zinc-900/40 px-4 py-2 text-sm hover:bg-zinc-900 sm:inline-flex">
+          <button
+            onClick={props.onScrollGallery}
+            disabled={!ready}
+            className="hidden rounded-2xl border border-zinc-800 bg-zinc-900/40 px-4 py-2 text-sm hover:bg-zinc-900 disabled:opacity-50 sm:inline-flex"
+          >
             {lang === "es" ? "Galería" : "Gallery"}
           </button>
 
           <button
             onClick={props.onToggleLang}
-            className="inline-flex items-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/40 px-4 py-2 text-sm hover:bg-zinc-900"
+            disabled={!ready}
+            className="inline-flex items-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/40 px-4 py-2 text-sm hover:bg-zinc-900 disabled:opacity-50"
           >
             <Globe size={16} />
             {lang === "es" ? "ES" : "EN"}
@@ -743,7 +866,8 @@ function Header(props: {
           {props.showAdminControls && (
             <button
               onClick={props.onOpenPanel}
-              className="inline-flex items-center gap-2 rounded-2xl px-4 py-2 text-sm font-medium text-zinc-950 shadow-lg transition hover:opacity-95"
+              disabled={!ready}
+              className="inline-flex items-center gap-2 rounded-2xl px-4 py-2 text-sm font-medium text-zinc-950 shadow-lg transition hover:opacity-95 disabled:opacity-50"
               style={{ background: "var(--accent)" }}
             >
               <Settings size={16} />
@@ -808,7 +932,16 @@ function SpotlightSlider(props: {
             exit="exit"
             transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}
           >
-            {current?.src ? <img src={current.src} alt={current.alt ?? ""} className="h-full w-full object-cover" /> : <div className="h-full w-full bg-zinc-900" />}
+         {current?.src ? (
+  <img
+    src={current.src}
+    alt={current.alt ?? ""}
+    className="h-full w-full object-contain object-center"
+    loading="eager"
+  />
+) : (
+  <div className="h-full w-full bg-zinc-900" />
+)}
           </motion.div>
         </AnimatePresence>
 
@@ -919,17 +1052,53 @@ function LineItem({ title, desc }: { title: string; desc: string }) {
   );
 }
 
-function ServiceCard({ title, desc }: { title: string; desc: string }) {
+function ServiceCard({ title, desc, icon }: { title: string; desc: string; icon: React.ReactNode }) {
   return (
     <div className="rounded-3xl border border-zinc-800 bg-zinc-900/30 p-5 shadow-xl">
-      <div className="flex items-start justify-between gap-3">
-        <div className="text-lg font-semibold">{title}</div>
-        <div className="h-10 w-10 rounded-2xl opacity-25" style={{ background: "var(--accent)" }} />
+      <div className="flex items-start gap-3">
+        {/* Icono a la izquierda */}
+        <div className="relative h-10 w-10 overflow-hidden rounded-2xl">
+          <div className="absolute inset-0 opacity-25" style={{ background: "var(--accent)" }} />
+          <div className="relative grid h-full w-full place-items-center">
+            {icon}
+          </div>
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="text-lg font-semibold leading-tight">{title}</div>
+          <p className="mt-2 text-sm text-zinc-300 leading-relaxed">{desc}</p>
+        </div>
       </div>
-      <p className="mt-2 text-sm text-zinc-300 leading-relaxed">{desc}</p>
     </div>
   );
 }
+
+function ServiceIcon({ id, title }: { id: string; title: string }) {
+  const common = { size: 18, className: "text-zinc-950" } as const;
+
+  // 1) Por ID (tus 4 servicios default)
+  switch (id) {
+    case "sv1":
+      return <Brush {...common} />;     // Pintura interior
+    case "sv2":
+      return <Home {...common} />;      // Pintura exterior
+    case "sv3":
+      return <Droplets {...common} />;  // Impermeabilización
+    case "sv4":
+      return <Wrench {...common} />;    // Resanes y retoques
+  }
+
+  // 2) Fallback: si agregas servicios nuevos en el panel, intenta por texto
+  const t = (title || "").toLowerCase();
+
+  if (t.includes("interior") || t.includes("inside")) return <Brush {...common} />;
+  if (t.includes("exterior") || t.includes("outside") || t.includes("façade") || t.includes("facade")) return <Home {...common} />;
+  if (t.includes("imperme") || t.includes("waterproof") || t.includes("leak") || t.includes("roof")) return <Droplets {...common} />;
+  if (t.includes("resan") || t.includes("retoque") || t.includes("patch") || t.includes("touch")) return <Wrench {...common} />;
+
+  return <Brush {...common} />;
+}
+
 
 function TestimonialCard({ name, quote }: { name: string; quote: string }) {
   return (
@@ -965,14 +1134,14 @@ type LegalDoc = "privacy" | "cookies" | "terms";
 function Footer({ businessName, lang, content }: { businessName: string; lang: Lang; content: ContentBlock }) {
   const year = new Date().getFullYear();
   const [doc, setDoc] = useState<LegalDoc | null>(null);
-  const [consent, setConsent] = useState<"accepted" | "rejected" | null>(null);
+ const [consent, setConsent] = useState<"accepted" | "rejected" | null>(() => {
+  try {
+    const v = localStorage.getItem(LS_COOKIE_CONSENT);
+    if (v === "accepted" || v === "rejected") return v;
+  } catch {}
+  return "accepted"; // <- si NO quieres que se muestre nunca, déjalo en accepted
+});
 
-  useEffect(() => {
-    try {
-      const v = localStorage.getItem(LS_COOKIE_CONSENT);
-      if (v === "accepted" || v === "rejected") setConsent(v);
-    } catch {}
-  }, []);
 
   function saveConsent(v: "accepted" | "rejected") {
     setConsent(v);
@@ -982,7 +1151,7 @@ function Footer({ businessName, lang, content }: { businessName: string; lang: L
   }
 
   const labels = {
-    madeWith: lang === "es" ? "Hecho con React • ES/EN • Slider" : "Built with React • ES/EN • Slider",
+    madeWith: lang === "es" ? "• ES/EN • " : " • ES/EN •",
     privacy: lang === "es" ? "Aviso de privacidad" : "Privacy notice",
     cookies: lang === "es" ? "Política de cookies" : "Cookie policy",
     terms: lang === "es" ? "Términos" : "Terms",
@@ -1502,6 +1671,8 @@ function AdminPanel(props: {
       console.error(e);
     }
   }
+
+  
 
   function reset() {
     const ok = window.confirm("¿Restaurar valores por defecto? (se perderán cambios)");
@@ -2139,6 +2310,130 @@ function PhotoManager(props: {
             </div>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+function GalleryLightbox(props: {
+  items: Slide[];
+  index: number | null;
+  onClose: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+}) {
+  const { items, index, onClose, onPrev, onNext } = props;
+
+  const open = index !== null && index >= 0 && index < items.length;
+  const item = open ? items[index as number] : null;
+
+  // Teclado: Esc / flechas
+  useEffect(() => {
+    if (!open) return;
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowLeft") onPrev();
+      if (e.key === "ArrowRight") onNext();
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose, onPrev, onNext]);
+
+useEffect(() => {
+  if (!open) return;
+  const prev = document.body.style.overflow;
+  document.body.style.overflow = "hidden";
+  return () => {
+    document.body.style.overflow = prev;
+  };
+}, [open]);
+
+  if (!open || !item) return null;
+
+  return (
+    <AnimatePresence>
+      <motion.div
+       className="fixed inset-0 z-[999] flex items-center justify-center p-4"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+      >
+        {/* Fondo */}
+        <div className="absolute inset-0 bg-black/80" onClick={onClose} aria-hidden />
+
+        {/* Contenedor */}
+        <motion.div
+          className="relative w-full max-w-6xl overflow-hidden rounded-3xl border border-zinc-800 bg-zinc-950 shadow-2xl"
+          initial={{ opacity: 0, y: 18, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 18, scale: 0.98 }}
+          transition={{ duration: 0.18 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Top bar */}
+          <div className="flex items-center justify-between gap-3 border-b border-zinc-900 px-4 py-3">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium text-zinc-100">{item.alt || "Foto"}</div>
+              <div className="text-xs text-zinc-500">
+                {typeof index === "number" ? `${index + 1} / ${items.length}` : ""}
+              </div>
+            </div>
+
+            <button
+              onClick={onClose}
+              className="inline-flex items-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-900"
+            >
+              <X size={14} /> Cerrar
+            </button>
+          </div>
+
+          {/* Imagen grande */}
+          <div className="relative bg-black">
+            <img
+              src={item.src}
+              alt={item.alt ?? ""}
+              className="mx-auto max-h-[78vh] w-full object-contain"
+              draggable={false}
+            />
+
+            {/* Flechas */}
+            {items.length > 1 && (
+              <>
+                <button
+                  onClick={onPrev}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-3 py-2 text-sm text-white backdrop-blur hover:bg-white/15"
+                  aria-label="Previous"
+                >
+                  <ChevronLeft size={18} />
+                </button>
+                <button
+                  onClick={onNext}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-3 py-2 text-sm text-white backdrop-blur hover:bg-white/15"
+                  aria-label="Next"
+                >
+                  <ChevronRight size={18} />
+                </button>
+              </>
+            )}
+          </div>
+        </motion.div>
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+function BootOverlay({ businessName }: { businessName: string }) {
+  return (
+    <div className="fixed inset-0 z-[999] bg-zinc-950">
+      <div className="mx-auto flex h-full max-w-6xl flex-col items-center justify-center px-4">
+        <div className="h-14 w-14 animate-pulse rounded-3xl" style={{ background: "var(--accent)" }} />
+        <div className="mt-4 text-lg font-semibold text-zinc-100">{businessName || "Cargando..."}</div>
+        <div className="mt-2 text-sm text-zinc-400">Preparando contenido…</div>
+
+        {/* barra/skeleton sutil */}
+        <div className="mt-8 w-full max-w-md overflow-hidden rounded-full border border-zinc-800 bg-zinc-900/30">
+          <div className="h-2 w-1/2 animate-pulse" style={{ background: "var(--accent)" }} />
+        </div>
       </div>
     </div>
   );

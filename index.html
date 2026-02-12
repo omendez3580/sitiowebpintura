@@ -1,6 +1,31 @@
 <!doctype html>
 <html lang="es">
   <head>
+    <link rel="icon" href="/favicon.ico" />
+
+<script>
+  (function () {
+    try {
+      // mismo LS_KEY que usas en tu app
+      var raw = localStorage.getItem("pintura_pro_site_cache_v1");
+      if (!raw) return;
+
+      var st = JSON.parse(raw);
+      var href =
+        (st && st.content && st.content.faviconUrl && String(st.content.faviconUrl).trim()) ||
+        "/favicon.ico";
+
+      var link = document.querySelector("link[rel*='icon']");
+      if (!link) {
+        link = document.createElement("link");
+        link.rel = "icon";
+        document.head.appendChild(link);
+      }
+      link.href = href;
+    } catch (e) {}
+  })();
+</script>
+
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
